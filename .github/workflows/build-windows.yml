@@ -21,6 +21,21 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # Explicitly check out only V3.8 build sources and test assets.
+          # Avoid unrelated tracked filenames that Windows cannot create
+          # (e.g. an accidentally committed C:\Program Files\... path).
+          sparse-checkout: |
+            /src/
+            /tests/
+            /Rotate_UV_PRO_NATIVE_UNFOLD_V2.ms
+            /Rotate_UV_PRO_NATIVE_UNFOLD_V2.mcr
+            /UnfoldUV_Distortion.ms
+            /DISTORTION.md
+            /README.md
+            /CHANGES.md
+            /THIRD_PARTY_NOTICES.md
+          sparse-checkout-cone-mode: false
 
       - name: Enable MSVC x64
         uses: ilammy/msvc-dev-cmd@v1
