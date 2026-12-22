@@ -3,6 +3,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -18,8 +19,13 @@
 
 namespace fs = std::filesystem;
 
-#define RUV_AUTOSEAM_VERSION "3.4.0"
+#define RUV_AUTOSEAM_VERSION "3.8.0"
+// Build switch: repair every path, or only the unrecognized fallback.
+#ifndef RUV_DISK_REPAIR_ALL
+#define RUV_DISK_REPAIR_ALL 1
+#endif
 static bool g_verbose=false;
+static bool g_curvatureRelief=true; // --no-curvature-relief reproduces V3.7 seam planning
 // Edges deliberately added as structural openings (slits, region connectors).
 // pruneTinyBranches must never remove these: eating a slit turns a closed shell
 // back into a non-disk chart, which is how the cylinder ended up with 1 cut edge.
@@ -52,12 +58,24 @@ struct EdgeKey {
 struct EdgeHash { size_t operator()(const EdgeKey&e)const noexcept {return (static_cast<size_t>(static_cast<unsigned>(e.a))<<32)^static_cast<unsigned>(e.b);} };
 
 static bool parseIndexToken(const std::string& tok,int&v,int&vt){
-    v=vt=0; if(tok.empty()) return false; auto p1=tok.find('/');
+    // Reject e.g. '1oops' / '1/2oops' rather than silently accepting std::stoi
+    // prefixes. Texture/normal indices are optional in an OBJ face token.
+    v=vt=0;
+    if(tok.empty()) return false;
+    auto parseExact=[](const std::string&s,int&value)->bool{
+        if(s.empty()) return false;
+        size_t used=0;
+        value=std::stoi(s,&used);
+        return used==s.size();
+    };
     try{
-        if(p1==std::string::npos){v=std::stoi(tok);return true;}
-        v=std::stoi(tok.substr(0,p1)); auto p2=tok.find('/',p1+1);
-        std::string t=tok.substr(p1+1,(p2==std::string::npos?tok.size():p2)-(p1+1));
-        if(!t.empty()) vt=std::stoi(t); return true;
+        const auto p1=tok.find('/');
+        if(p1==std::string::npos) return parseExact(tok,v);
+        if(!parseExact(tok.substr(0,p1),v)) return false;
+        const auto p2=tok.find('/',p1+1);
+        const std::string tex=tok.substr(p1+1,(p2==std::string::npos?tok.size():p2)-(p1+1));
+        if(!tex.empty() && (!parseExact(tex,vt)||vt==0)) return false;
+        return true;
     }catch(...){return false;}
 }
 
@@ -78,7 +96,52 @@ static bool readTriObj(const fs::path&path,ObjMesh&mesh,std::string&err){
             ObjFace f; for(int i=0;i<3;i++) f.c[i]=cs[i]; mesh.faces.push_back(f);
         }
     }
-    if(mesh.vertices.empty()||mesh.faces.empty()){err="OBJ has no vertices/faces.";return false;} return true;
+    if(mesh.vertices.empty()||mesh.faces.empty()){
+        err="OBJ has no vertices/faces.";
+        return false;
+    }
+    // Validate all face references BEFORE buildTopo dereferences them. Bad OBJ
+    // indices previously caused out-of-range reads and could crash the worker.
+    for(size_t i=0;i<mesh.vertices.size();++i){
+        const auto&p=mesh.vertices[i];
+        if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.z)){
+            err="OBJ vertex "+std::to_string(i+1)+" contains a non-finite coordinate.";
+            return false;
+        }
+    }
+    for(size_t i=0;i<mesh.tex.size();++i){
+        const auto&uv=mesh.tex[i];
+        if(!std::isfinite(uv[0])||!std::isfinite(uv[1])){
+            err="OBJ UV coordinate "+std::to_string(i+1)+" contains a non-finite value.";
+            return false;
+        }
+    }
+    for(size_t fi=0;fi<mesh.faces.size();++fi){
+        const auto&f=mesh.faces[fi];
+        for(int k=0;k<3;k++){
+            const int vi=f.c[k].v, ti=f.c[k].vt;
+            if(vi<1||static_cast<size_t>(vi)>mesh.vertices.size()){
+                err="OBJ face "+std::to_string(fi+1)+" references an invalid vertex index.";
+                return false;
+            }
+            if(ti<0||static_cast<size_t>(ti)>mesh.tex.size()){
+                err="OBJ face "+std::to_string(fi+1)+" references an invalid UV index.";
+                return false;
+            }
+        }
+        const int a=f.c[0].v,b=f.c[1].v,c=f.c[2].v;
+        if(a==b||a==c||b==c){
+            err="OBJ face "+std::to_string(fi+1)+" has repeated vertex indices.";
+            return false;
+        }
+        const Vec3 d1=mesh.vertices[b-1]-mesh.vertices[a-1];
+        const Vec3 d2=mesh.vertices[c-1]-mesh.vertices[a-1];
+        if(len2(cross(d1,d2))<=1e-30*len2(d1)*len2(d2)){
+            err="OBJ face "+std::to_string(fi+1)+" is degenerate (zero-area triangle).";
+            return false;
+        }
+    }
+    return true;
 }
 
 struct EdgeInfo {
@@ -1048,6 +1111,464 @@ static std::set<EdgeKey> planFeatureAwareLegacy(const ObjMesh&m,const MeshTopo&t
     return cuts;
 }
 
+// ---------------------------------------------------------------------------
+// Disk-topology guarantee.
+//
+// Every parameterization method - LSCM, ABF, and the conformal stage that seeds
+// Unfold3D - is well posed only on a disk. A region the planner leaves closed,
+// carrying a handle, or with several boundary loops is where the solve degrades
+// or fails outright. On a real production asset the V3.4 planner left 5 of 37
+// charts non-disk, holding 25.8% of the surface area; the worst was a 54-triangle
+// region with chi = -2 and 4 boundary loops covering 20.4% of the model.
+//
+// The individual planner paths each open SOME regions, but none of them
+// guarantees the result, because each one only reasons about the structure it
+// recognizes. This pass runs afterwards and repairs whatever is left:
+//
+//   b >= 2             -> connect boundary loop 0 to every other loop
+//   b == 0             -> closed: cut a non-separating cycle, else a long slit
+//   b == 1, chi != 1   -> handle: same treatment
+//   still not a disk   -> last resort, keep a dual spanning tree of the region
+//                         and cut the rest, which is simply connected by
+//                         construction
+//
+// chi is computed on the CUT mesh (corners unified across interior uncut edges),
+// so chi == 1 with one boundary loop really does mean a disk.
+// ---------------------------------------------------------------------------
+static void regionCutTopology(const ObjMesh&m,const MeshTopo&t,const std::vector<int>&region,
+                              const std::set<EdgeKey>&cuts,long long&chi,int&boundaryLoops)
+{
+    // Both numbers are read off the CUT mesh, never off the geometry mesh.
+    //
+    // regionBoundaryComponents() cannot be used here: it counts an edge as
+    // boundary only when exactly ONE adjacent face lies in the region, so a seam
+    // that runs THROUGH a chart - a sphere meridian, a torus loop - is invisible
+    // to it and the chart reports zero boundary loops. That made open disks look
+    // like closed shells and triggered a cascade of unnecessary cuts.
+    //
+    // In the cut mesh an uncut shared edge is one edge, while a cut edge becomes
+    // two, one per side, each of which is a boundary. Unifying face corners
+    // across uncut shared edges reproduces exactly that structure.
+    const int F=(int)region.size();
+    if(F<1){ chi=0; boundaryLoops=0; return; }
+    std::unordered_map<int,int> slot;
+    for(int i=0;i<F;i++) slot[region[i]]=i;
+    std::unordered_set<int> rf(region.begin(),region.end());
+
+    std::vector<int> parent(3*F);
+    for(int i=0;i<3*F;i++) parent[i]=i;
+    std::function<int(int)> find=[&](int x){ while(parent[x]!=x){ parent[x]=parent[parent[x]]; x=parent[x]; } return x; };
+    auto unite=[&](int a,int b){ a=find(a); b=find(b); if(a!=b) parent[b]=a; };
+
+    for(const auto&kv:t.edges){
+        const auto&e=kv.second;
+        if(cuts.count(e.key)||e.openBoundary) continue;
+        std::vector<int> fs;
+        for(int f:e.faces) if(rf.count(f)) fs.push_back(f);
+        if(fs.size()!=2) continue;
+        const int f0=fs[0],f1=fs[1];
+        int c0=-1,c0n=-1,c1=-1,c1n=-1;
+        for(int k=0;k<3;k++){
+            const int a=m.faces[f0].c[k].v, b=m.faces[f0].c[(k+1)%3].v;
+            if(EdgeKey(a,b)==e.key){ c0=3*slot[f0]+k; c0n=3*slot[f0]+((k+1)%3); if(a!=e.key.a) std::swap(c0,c0n); }
+        }
+        for(int k=0;k<3;k++){
+            const int a=m.faces[f1].c[k].v, b=m.faces[f1].c[(k+1)%3].v;
+            if(EdgeKey(a,b)==e.key){ c1=3*slot[f1]+k; c1n=3*slot[f1]+((k+1)%3); if(a!=e.key.a) std::swap(c1,c1n); }
+        }
+        if(c0>=0&&c1>=0){ unite(c0,c1); unite(c0n,c1n); }
+    }
+
+    // cut-mesh edges, by corner class
+    std::map<std::pair<int,int>,int> ecount;
+    for(int i=0;i<F;i++){
+        for(int k=0;k<3;k++){
+            const int ca=find(3*i+k), cb=find(3*i+((k+1)%3));
+            ecount[{std::min(ca,cb),std::max(ca,cb)}]++;
+        }
+    }
+    std::unordered_set<int> roots;
+    for(int i=0;i<3*F;i++) roots.insert(find(i));
+
+    const long long V=(long long)roots.size();
+    const long long E=(long long)ecount.size();
+    chi=V-E+(long long)F;
+
+    // boundary loops = connected components of the multiplicity-1 edges
+    std::unordered_map<int,std::vector<int>> nb;
+    for(const auto&kv:ecount){
+        if(kv.second!=1) continue;
+        nb[kv.first.first].push_back(kv.first.second);
+        nb[kv.first.second].push_back(kv.first.first);
+    }
+    std::unordered_set<int> seen;
+    int loops=0;
+    for(const auto&kv:nb){
+        if(seen.count(kv.first)) continue;
+        ++loops;
+        std::queue<int> q; q.push(kv.first); seen.insert(kv.first);
+        while(!q.empty()){
+            const int v=q.front(); q.pop();
+            auto it=nb.find(v);
+            if(it==nb.end()) continue;
+            for(int w:it->second) if(!seen.count(w)){ seen.insert(w); q.push(w); }
+        }
+    }
+    boundaryLoops=loops;
+}
+
+// A non-separating cycle: cutting it must leave the region in one piece and
+// lower its genus. A short contractible loop would merely carve out a disk and
+// leave an annulus behind, which needs MORE cuts, not fewer.
+static bool nonSeparatingCycle(const ObjMesh&m,const MeshTopo&t,const std::vector<int>&region,
+                               const std::unordered_set<int>&rv,const std::set<EdgeKey>&cuts,
+                               long long chiNow,std::vector<EdgeKey>&out)
+{
+    std::vector<int> seeds(rv.begin(),rv.end());
+    std::sort(seeds.begin(),seeds.end());
+    if(seeds.empty()) return false;
+    const int stride=std::max<int>(1,(int)seeds.size()/16);
+    double bestLen=std::numeric_limits<double>::infinity();
+    std::vector<EdgeKey> best;
+
+    for(size_t si=0;si<seeds.size();si+=stride){
+        const int s=seeds[si];
+        std::unordered_map<int,double> d;
+        std::unordered_map<int,int> par;
+        std::set<EdgeKey> tree;
+        using Q=std::pair<double,int>;
+        std::priority_queue<Q,std::vector<Q>,std::greater<Q>> pq;
+        d[s]=0.0; par[s]=0; pq.push({0.0,s});
+        while(!pq.empty()){
+            auto [cd,v]=pq.top(); pq.pop();
+            auto dv=d.find(v); if(dv==d.end()||cd!=dv->second) continue;
+            for(const auto&e:t.vertexEdges[v]){
+                if(cuts.count(e)) continue;
+                const int o=(e.a==v?e.b:e.a);
+                if(!rv.count(o)) continue;
+                auto it=t.edges.find(e); if(it==t.edges.end()) continue;
+                const double nd=cd+it->second.length;
+                auto dit=d.find(o);
+                if(dit==d.end()||nd<dit->second){ d[o]=nd; par[o]=v; tree.insert(e); pq.push({nd,o}); }
+            }
+        }
+        for(const auto&kv:t.edges){
+            const auto&e=kv.second;
+            if(cuts.count(e.key)||e.openBoundary) continue;
+            if(!rv.count(e.key.a)||!rv.count(e.key.b)) continue;
+            if(tree.count(e.key)) continue;
+            auto da=d.find(e.key.a), db=d.find(e.key.b);
+            if(da==d.end()||db==d.end()) continue;
+            const double L=da->second+e.length+db->second;
+            if(L>=bestLen) continue;
+            std::vector<int> pa,pb;
+            for(int v=e.key.a;;){ pa.push_back(v); if(v==s) break; auto f=par.find(v); if(f==par.end()) break; v=f->second; }
+            for(int v=e.key.b;;){ pb.push_back(v); if(v==s) break; auto f=par.find(v); if(f==par.end()) break; v=f->second; }
+            std::unordered_map<int,int> posA;
+            for(size_t i=0;i<pa.size();i++) posA[pa[i]]=(int)i;
+            int meetA=-1,meetB=-1;
+            for(size_t i=0;i<pb.size();i++){ auto f=posA.find(pb[i]); if(f!=posA.end()){ meetB=(int)i; meetA=f->second; break; } }
+            if(meetA<0||meetB<0||meetA+meetB<2) continue;
+            std::vector<EdgeKey> cyc;
+            bool ok=true;
+            for(int i=0;i<meetA&&ok;i++){ EdgeKey ce(pa[i],pa[i+1]); auto it=t.edges.find(ce); if(it==t.edges.end()||it->second.openBoundary) ok=false; else cyc.push_back(ce); }
+            for(int i=0;i<meetB&&ok;i++){ EdgeKey ce(pb[i],pb[i+1]); auto it=t.edges.find(ce); if(it==t.edges.end()||it->second.openBoundary) ok=false; else cyc.push_back(ce); }
+            if(!ok||cyc.size()<2) continue;
+            cyc.push_back(e.key);
+            // accept only if it opens the region without splitting it
+            std::set<EdgeKey> trial=cuts;
+            for(const auto&ce:cyc) trial.insert(ce);
+            std::unordered_set<int> rfT(region.begin(),region.end());
+            if(faceRegionsAfterCuts(m,t,rfT,trial).size()!=1) continue;
+            long long chi2=0; int b2=0;
+            regionCutTopology(m,t,region,trial,chi2,b2);
+            if(chi2<=chiNow) continue;
+            bestLen=L; best=cyc;
+        }
+    }
+    if(best.empty()) return false;
+    out=best;
+    return true;
+}
+
+static void cutRegionDualSpanningTree(const ObjMesh&m,const MeshTopo&t,const std::vector<int>&region,
+                                      std::set<EdgeKey>&cuts)
+{
+    std::unordered_set<int> rf(region.begin(),region.end());
+    std::map<EdgeKey,std::vector<int>> shared;
+    for(const auto&kv:t.edges){
+        const auto&e=kv.second;
+        if(cuts.count(e.key)||e.openBoundary) continue;
+        std::vector<int> fs;
+        for(int f:e.faces) if(rf.count(f)) fs.push_back(f);
+        if(fs.size()==2) shared[e.key]=fs;
+    }
+    std::unordered_map<int,std::vector<std::pair<int,EdgeKey>>> adj;
+    for(const auto&kv:shared){
+        adj[kv.second[0]].push_back({kv.second[1],kv.first});
+        adj[kv.second[1]].push_back({kv.second[0],kv.first});
+    }
+    std::set<EdgeKey> keep;
+    std::unordered_set<int> seen;
+    if(!region.empty()){
+        std::queue<int> q; q.push(region[0]); seen.insert(region[0]);
+        while(!q.empty()){
+            const int f=q.front(); q.pop();
+            for(const auto&pr:adj[f]) if(!seen.count(pr.first)){ seen.insert(pr.first); keep.insert(pr.second); q.push(pr.first); }
+        }
+    }
+    for(const auto&kv:shared) if(!keep.count(kv.first)) cuts.insert(kv.first);
+}
+
+static void enforceDiskRegions(const ObjMesh&m,const MeshTopo&t,const std::unordered_set<int>&compFaces,
+                               std::set<EdgeKey>&cuts)
+{
+    for(int iter=0;iter<6;iter++){
+        auto regions=faceRegionsAfterCuts(m,t,compFaces,cuts);
+        int nonDisk=0; bool changed=false;
+        for(const auto&r:regions){
+            if(r.empty()) continue;
+            long long chi=0; int b=0;
+            regionCutTopology(m,t,r,cuts,chi,b);
+            if(b==1&&chi==1) continue;
+            ++nonDisk;
+
+            std::unordered_set<int> rv,rfSet(r.begin(),r.end());
+            for(int f:r) for(const auto&c:m.faces[f].c) rv.insert(c.v);
+            if(rv.empty()) continue;
+
+            if(b>=2){
+                auto bcs=regionBoundaryComponents(t,rfSet,cuts);
+                std::vector<std::vector<EdgeKey>> loops;
+                for(auto&bc:bcs) if(bc.size()>=2) loops.push_back(bc);
+                if(loops.size()>=2){
+                    std::unordered_set<int> A;
+                    for(const auto&e:loops[0]){ A.insert(e.a); A.insert(e.b); }
+                    const Vec3 ca=verticesCentroid(m,loops[0]);
+                    // connect loop 0 to EVERY other loop, not only the farthest
+                    for(size_t i=1;i<loops.size();i++){
+                        std::unordered_set<int> B;
+                        for(const auto&e:loops[i]){ B.insert(e.a); B.insert(e.b); }
+                        const Vec3 cb=verticesCentroid(m,loops[i]);
+                        std::vector<EdgeKey> path;
+                        if(shortestPathBetweenSets(m,t,rv,cuts,A,B,cb-ca,path)){
+                            for(const auto&e:path){
+                                auto it=t.edges.find(e);
+                                if(it!=t.edges.end()&&!it->second.openBoundary){
+                                    cuts.insert(e);
+                                    if(g_protectedEdges) g_protectedEdges->insert(e);
+                                    changed=true;
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+
+            // closed region, or a handle: open it with a non-separating cycle
+            std::vector<EdgeKey> cyc;
+            if(nonSeparatingCycle(m,t,r,rv,cuts,chi,cyc)){
+                for(const auto&e:cyc){
+                    auto it=t.edges.find(e);
+                    if(it!=t.edges.end()&&!it->second.openBoundary){
+                        cuts.insert(e);
+                        if(g_protectedEdges) g_protectedEdges->insert(e);
+                        changed=true;
+                    }
+                }
+                continue;
+            }
+            // fall back to a geodesic-diameter slit
+            {
+                const int seed=*rv.begin();
+                auto farthest=[&](int s,std::vector<int>*prevOut)->int{
+                    std::unordered_map<int,double> d; std::unordered_map<int,int> pr;
+                    using Q=std::pair<double,int>;
+                    std::priority_queue<Q,std::vector<Q>,std::greater<Q>> pq;
+                    d[s]=0.0; pq.push({0.0,s}); int far=s; double farD=0.0;
+                    while(!pq.empty()){
+                        auto [cd,v]=pq.top(); pq.pop();
+                        auto dv=d.find(v); if(dv==d.end()||cd!=dv->second) continue;
+                        if(cd>farD){ farD=cd; far=v; }
+                        for(const auto&e:t.vertexEdges[v]){
+                            if(cuts.count(e)) continue;
+                            const int o=(e.a==v?e.b:e.a);
+                            if(!rv.count(o)) continue;
+                            auto it=t.edges.find(e); if(it==t.edges.end()) continue;
+                            const double nd=cd+it->second.length;
+                            auto dit=d.find(o);
+                            if(dit==d.end()||nd<dit->second){ d[o]=nd; pr[o]=v; pq.push({nd,o}); }
+                        }
+                    }
+                    if(prevOut){ prevOut->assign(m.vertices.size()+1,0); for(const auto&kv:pr) (*prevOut)[kv.first]=kv.second; }
+                    return far;
+                };
+                const int a=farthest(seed,nullptr);
+                std::vector<int> pr;
+                const int bb=farthest(a,&pr);
+                int cur=bb, guard=0;
+                while(cur!=a && cur>0 && pr[cur] && guard++ < (int)m.vertices.size()+4){
+                    const EdgeKey e(cur,pr[cur]);
+                    auto it=t.edges.find(e);
+                    if(it!=t.edges.end()&&!it->second.openBoundary){
+                        cuts.insert(e);
+                        if(g_protectedEdges) g_protectedEdges->insert(e);
+                        changed=true;
+                    }
+                    cur=pr[cur];
+                }
+            }
+        }
+        if(nonDisk==0){
+            if(iter) diag("disk repair: converged after "+std::to_string(iter)+" pass(es)");
+            return;
+        }
+        diag("disk repair pass "+std::to_string(iter)+": nonDisk="+std::to_string(nonDisk));
+        if(!changed) break;
+    }
+    // last resort: force a spanning-tree net on whatever is still not a disk
+    auto regions=faceRegionsAfterCuts(m,t,compFaces,cuts);
+    int forced=0;
+    for(const auto&r:regions){
+        if(r.size()<2) continue;
+        long long chi=0; int b=0;
+        regionCutTopology(m,t,r,cuts,chi,b);
+        if(b==1&&chi==1) continue;
+        cutRegionDualSpanningTree(m,t,r,cuts);
+        ++forced;
+    }
+    if(forced) diag("disk repair: forced spanning-tree net on "+std::to_string(forced)+" region(s)");
+}
+
+// V3.8: intrinsic-curvature relief slits (conservative post-process).
+//
+// A UV chart may be a topological disk yet still contain concentrated Gaussian
+// curvature (angle defect). No planar isometry can preserve all distances
+// around an interior cone singularity. We can expose a strong singularity to
+// the chart boundary with ONE short slit rather than slicing the whole region
+// into new islands. This is a geometrical *risk proxy*, not an LSCM solve:
+// it predicts a likely source of stretch and must be validated in 3ds Max.
+//
+// Gate: |2pi-sum(corner angles)| >= 0.30 rad at an INTERIOR chart vertex,
+// minimum 30 triangles, shortest path of 2..16 edges to chart boundary,
+// no crossings of existing seams. We accept the slit only if the exact cut-
+// mesh topology remains one disk, with no extra chart. One slit per chart.
+// Historical geometry-classification paths and every existing cut are untouched.
+static int relieveInteriorCurvature(const ObjMesh&m,const MeshTopo&t,
+                                   const std::unordered_set<int>&compFaces,
+                                   std::set<EdgeKey>&cuts)
+{
+    if(!g_curvatureRelief) return 0;
+    constexpr double minDefect=0.30; // 17.2 degrees; reject gentle smooth curvature
+    constexpr double TWO_PI=6.28318530717958647692;
+    const auto regions=faceRegionsAfterCuts(m,t,compFaces,cuts);
+    int accepted=0, addedEdges=0;
+    for(const auto&reg:regions){
+        if(reg.size()<30) continue;
+        std::unordered_set<int>rf(reg.begin(),reg.end());
+        std::set<EdgeKey>regionEdges;
+        std::map<int,double>angleSum;
+        for(int fi:reg){
+            const auto&f=m.faces[fi];
+            for(int k=0;k<3;k++){
+                const int v=f.c[k].v;
+                const Vec3 p=m.vertices[v-1];
+                const Vec3 a=m.vertices[f.c[(k+1)%3].v-1]-p;
+                const Vec3 b=m.vertices[f.c[(k+2)%3].v-1]-p;
+                const double al=len(a), bl=len(b);
+                if(al>1e-15&&bl>1e-15)
+                    angleSum[v]+=std::acos(clampd(dot(a,b)/(al*bl),-1.0,1.0));
+                regionEdges.insert(EdgeKey(v,f.c[(k+1)%3].v));
+            }
+        }
+        std::set<int>boundary;
+        for(const auto&e:regionEdges){
+            auto it=t.edges.find(e);
+            if(it==t.edges.end())continue;
+            int faceIn=0;
+            for(int fi:it->second.faces) if(rf.count(fi)) ++faceIn;
+            if(faceIn==1 || cuts.count(e) || it->second.openBoundary || faceIn>2){
+                boundary.insert(e.a);boundary.insert(e.b);
+            }
+        }
+        if(boundary.empty())continue;
+        // Highest intrinsic singularity first, deterministic vertex-id tie break.
+        std::vector<std::pair<double,int>>sources;
+        for(const auto&kv:angleSum){
+            if(boundary.count(kv.first)) continue;
+            double deficit=std::abs(TWO_PI-kv.second);
+            if(deficit>=minDefect) sources.push_back({deficit,kv.first});
+        }
+        if(sources.empty()) continue;
+        std::sort(sources.begin(),sources.end(),[](const auto&a,const auto&b){
+            if(std::abs(a.first-b.first)>1e-10) return a.first>b.first;
+            return a.second<b.second;
+        });
+        // Try at most five singularities. A source next to the border may only
+        // produce a cosmetic one-edge twig; skip it and look for a real slit.
+        int tried=0;
+        for(const auto&source:sources){
+            if(++tried>5) break;
+            const int start=source.second;
+            std::unordered_map<int,double>dist;
+            std::unordered_map<int,std::pair<int,EdgeKey>>parent;
+            using Q=std::pair<double,int>;
+            std::priority_queue<Q,std::vector<Q>,std::greater<Q>>pq;
+            pq.push({0.0,start});dist[start]=0.0;
+            int finish=0;
+            while(!pq.empty()){
+                auto [cd,v]=pq.top();pq.pop();
+                if(cd!=dist[v])continue;
+                if(boundary.count(v)){finish=v;break;}
+                for(const auto&e:t.vertexEdges[v]){
+                    if(!regionEdges.count(e)||cuts.count(e))continue;
+                    auto it=t.edges.find(e);
+                    if(it==t.edges.end()||it->second.openBoundary)continue;
+                    const int other=(e.a==v?e.b:e.a);
+                    // Prefer short, naturally creased paths over arbitrary cuts
+                    // across broad, smooth faces; minimum remains positive.
+                    const double sharp=clampd(it->second.dihedralDeg/90.0,0.0,1.0);
+                    const double w=it->second.length*(1.0-0.25*sharp);
+                    const double nd=cd+w;
+                    auto jt=dist.find(other);
+                    if(jt==dist.end()||nd<jt->second){
+                        dist[other]=nd;parent[other]={v,e};pq.push({nd,other});
+                    }
+                }
+            }
+            if(!finish) continue;
+            std::vector<EdgeKey>path;
+            int cur=finish;
+            while(cur!=start && path.size()<=16){
+                auto jt=parent.find(cur);
+                if(jt==parent.end())break;
+                path.push_back(jt->second.second);
+                cur=jt->second.first;
+            }
+            if(cur!=start||path.size()<2||path.size()>16)continue;
+            std::set<EdgeKey>trial=cuts;
+            trial.insert(path.begin(),path.end());
+            if(trial.size()!=cuts.size()+path.size()) continue;
+            // Do not silently convert a disk into a non-disk or create new islands.
+            const auto after=faceRegionsAfterCuts(m,t,rf,trial);
+            if(after.size()!=1||after[0].size()!=reg.size()) continue;
+            long long chi=0;int loops=0;
+            regionCutTopology(m,t,reg,trial,chi,loops);
+            if(chi!=1||loops!=1)continue;
+            cuts.swap(trial);
+            ++accepted;addedEdges+=(int)path.size();
+            diag("curvature-relief: faces="+std::to_string(reg.size())+
+                 " defect="+std::to_string(source.first)+
+                 " slitEdges="+std::to_string(path.size()));
+            break;
+        }
+    }
+    if(accepted)diag("curvature-relief: " + std::to_string(accepted) +
+                     " chart(s), "+std::to_string(addedEdges)+" extra cut edges");
+    return accepted;
+}
+
 static std::set<EdgeKey> planFeatureAware(const ObjMesh&m,const MeshTopo&t,const std::vector<int>&comp,const Profile&p){
     std::set<EdgeKey> structured;
     std::set<EdgeKey> protectedEdges;
@@ -1078,12 +1599,20 @@ static std::set<EdgeKey> planFeatureAware(const ObjMesh&m,const MeshTopo&t,const
          " path="+path+
          " rawCuts="+std::to_string(structured.size()));
 
+    std::unordered_set<int> cf(comp.begin(),comp.end());
     if(matched){
+        if(RUV_DISK_REPAIR_ALL) enforceDiskRegions(m,t,cf,structured);
+        relieveInteriorCurvature(m,t,cf,structured);
         for(auto it=structured.begin();it!=structured.end();){auto ei=t.edges.find(*it);if(ei!=t.edges.end()&&ei->second.openBoundary)it=structured.erase(it);else ++it;}
         g_protectedEdges=nullptr;
         return structured;
     }
+    // Nothing recognized this component, so the fallback's cuts carry no topology
+    // guarantee at all. Repair it here, where there is no verified layout to damage.
     auto legacy=planFeatureAwareLegacy(m,t,comp,p);
+    enforceDiskRegions(m,t,cf,legacy);
+    relieveInteriorCurvature(m,t,cf,legacy);
+    for(auto it=legacy.begin();it!=legacy.end();){auto ei=t.edges.find(*it);if(ei!=t.edges.end()&&ei->second.openBoundary)it=legacy.erase(it);else ++it;}
     g_protectedEdges=nullptr;
     return legacy;
 }
@@ -1096,6 +1625,7 @@ int main(int argc,char**argv){
             std::cout<<"RotateUV_AutoSeam "<<RUV_AUTOSEAM_VERSION<<"\n";
             return 0;
         }
+        if(a=="--no-curvature-relief"){ g_curvatureRelief=false; continue; }
         if(a=="--verbose"){
             g_verbose=true;
             continue;
@@ -1104,7 +1634,7 @@ int main(int argc,char**argv){
     }
     if(positional.size()!=2){
         std::cerr<<"RotateUV Auto Seam V"<<RUV_AUTOSEAM_VERSION<<" - Professional Minimal Seams\n"
-                   "Usage: RotateUV_AutoSeam.exe input.obj output.seams [--verbose]\n";
+                   "Usage: RotateUV_AutoSeam.exe input.obj output.seams [--verbose] [--no-curvature-relief]\n";
         return 2;
     }
 

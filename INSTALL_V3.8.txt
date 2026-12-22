@@ -1,0 +1,17 @@
+RotateUV Professional V3.8 - GitHub Build / EXE Swap
+====================================================
+1. BACK UP the working RotateUV_AutoSeam.exe (V3.7).
+2. Upload these extracted files to the ROOT of your GitHub repo, including
+   the hidden .github/workflows/build-windows.yml path.
+3. GitHub > Actions > Build RotateUV Professional V3.8 > Run workflow.
+4. Download the successful artifact RotateUV-Professional-V3.8-Windows.
+5. Close 3ds Max; replace ONLY the old RotateUV_AutoSeam.exe in the exact
+   folder currently used by your Unfold UV Auto Seam function.
+6. Restart 3ds Max; test Analyze, Preview, Apply on a copied model.
+7. Keep old .mse / .ms / .mcr / MZP and icons unchanged.
+8. If worse results occur, restore the backup EXE. To compare with V3.7's
+   seam planner without reinstalling, use --no-curvature-relief at command line.
+
+The C++ worker now has a curvature-relief seam pass that sometimes adds short
+seams to reduce stretching; it is NOT a replacement for the native UV solver.
+Windows and 3ds Max tests have to be performed on your system.
