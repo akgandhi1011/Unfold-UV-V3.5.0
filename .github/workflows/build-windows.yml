@@ -14,28 +14,49 @@ on:
       - 'tests/**'
 
 jobs:
+  prepare_source:
+    name: Stage sources on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout on Linux (accepts filenames Windows cannot create)
+        uses: actions/checkout@v4
+
+      - name: Stage only the needed V3.8 source files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p stage/src stage/tests
+          test -f src/autoseam_worker.cpp
+          cp src/autoseam_worker.cpp stage/src/
+          cp -R tests/. stage/tests/
+          for f in Rotate_UV_PRO_NATIVE_UNFOLD_V2.ms Rotate_UV_PRO_NATIVE_UNFOLD_V2.mcr UnfoldUV_Distortion.ms DISTORTION.md README.md CHANGES.md THIRD_PARTY_NOTICES.md; do
+            test -f "$f"
+            cp "$f" stage/
+          done
+          test -f stage/tests/run_regression.py
+          echo "Source package staged successfully"
+
+      - name: Transfer clean sources to Windows job
+        uses: actions/upload-artifact@v4
+        with:
+          name: RotateUV-V3.8-source-staging
+          path: stage/
+          if-no-files-found: error
+          retention-days: 1
+
   build:
+    name: Compile and validate on Windows
+    needs: prepare_source
     runs-on: windows-latest
     timeout-minutes: 15
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Download clean sources (no Windows Git checkout)
+        uses: actions/download-artifact@v4
         with:
-          # Explicitly check out only V3.8 build sources and test assets.
-          # Avoid unrelated tracked filenames that Windows cannot create
-          # (e.g. an accidentally committed C:\Program Files\... path).
-          sparse-checkout: |
-            /src/
-            /tests/
-            /Rotate_UV_PRO_NATIVE_UNFOLD_V2.ms
-            /Rotate_UV_PRO_NATIVE_UNFOLD_V2.mcr
-            /UnfoldUV_Distortion.ms
-            /DISTORTION.md
-            /README.md
-            /CHANGES.md
-            /THIRD_PARTY_NOTICES.md
-          sparse-checkout-cone-mode: false
+          name: RotateUV-V3.8-source-staging
+          path: .
 
       - name: Enable MSVC x64
         uses: ilammy/msvc-dev-cmd@v1
