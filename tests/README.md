@@ -33,3 +33,40 @@ LSCM stretch is ~2.10; V3.8 opens the tip with two edges and the LSCM proxy
 returns ~1.00. The comparison script uses one EXE and V3.8's
 `--no-curvature-relief` flag to get the original planning results. It never
 uploads the provided geometry. Live Max UV quality must be checked separately.
+
+
+## Stage 2: segment-independent rounded-box recognition
+
+Generate exact N-segment quarter-fillet rounded boxes in pure Python; each has 6 planar faces, 12 fillet bands and 8 spherical corner patches:
+
+```text
+python -I tests/fixtures.py
+python -I tests/test_surface_recognition.py path/to/RotateUV_AutoSeam.exe
+```
+
+Checks N=1,2,3,5,8,16,32; rotation/translation, uniform-scale 0.1/10 and different triangulation. Also verifies closed-manifold topology and the diagnosis flag is seam-output-neutral. Use optional `--baseline-worker path/to/V3.8-worker` to assert byte-identical seam output against the V3.8 worker. **This is geometry-recognition testing, not a UV-quality benchmark.**
+
+## Stage 3: actual resolution-independent rounded-box seam networks
+
+Compile the worker (GCC/Clang locally or via GitHub Actions MSVC on Windows), then:
+
+```text
+python -I tests/fixtures.py
+python -I tests/run_regression.py path/to/RotateUV_AutoSeam.exe
+python -I tests/test_surface_recognition.py path/to/RotateUV_AutoSeam.exe
+python -I tests/test_stage3_seams.py path/to/RotateUV_AutoSeam.exe
+python -I tests/test_curvature_relief.py path/to/RotateUV_AutoSeam.exe
+python -I tests/test_distortion.py
+```
+
+The **Stage 3** test validates 56 cases = seven exact quarter-fillet counts multiplied by eight variants (untransformed, rotated/translated, alternate triangulation, scaled down, scaled up, mirrored with corrected winding, rectangular and shuffled faces). It verifies `RUVSEAM 1`, six connected topological disks, twelve seam curves joining eight corners, invariant selected edges under poses/triangulation and bounded 3-D seam-curve drift across tessellations. Offline LSCM and topology are additionally evaluated on 12 base/rectangular boxes. `--no-rounded-box-seams` must restore original Stage 2 routing on high-segment boxes. For extra proof, supply `--baseline-worker path/to/Stage2-worker` to compare the disabled results exactly.
+
+**Do not supply `--baseline-worker` to the historical `test_surface_recognition.py` when running the new Stage 3 worker.** That script's optional comparison specifically demands that the seam output remain unchanged, which Stage 3 now intentionally violates. The Stage 3 test replaces that comparison by checking the explicitly disabled path.
+
+No installed 3ds Max, proprietary UV solver or other Windows native setup is used by these Python tests; the stage-3 quality numbers are conservative offline diagnostics, not in-application guarantees.
+
+
+### Stage 3.1 mapping tests
+`python tests/test_stage31_mapping_contract.py <worker>` tests 10 procedural rounded boxes.
+`python tests/test_stage31_mapping_contract.py <worker> --obj-zip <private-OBJ-ZIP>` validates six private samples without committing them to the repository.
+An intentionally permuted UV vertex-index scenario verifies that a broken index relationship is detectable, not silently accepted as a complete seam network.

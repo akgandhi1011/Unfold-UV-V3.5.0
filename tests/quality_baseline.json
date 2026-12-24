@@ -1,0 +1,317 @@
+{
+  "asset_production": {
+    "ceiling": 14.615,
+    "charts": 45,
+    "family": "asset",
+    "known_foldovers": 4,
+    "known_overlaps": 115,
+    "recorded_stretch": 13.2864,
+    "seams": 592
+  },
+  "perturbed_N3_a0p02_s1": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "perturbed_gate",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.1548,
+    "seams": 40
+  },
+  "perturbed_N4_a0p005_s1": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "perturbed_gate",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.1351,
+    "seams": 45
+  },
+  "perturbed_N4_a0p01_s1": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "perturbed_gate",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.1354,
+    "seams": 45
+  },
+  "perturbed_N4_a0p02_s1": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "perturbed_gate",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.1377,
+    "seams": 45
+  },
+  "perturbed_N4_a0p02_s7": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "perturbed_gate",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.14,
+    "seams": 45
+  },
+  "perturbed_N4_a0p04_s2": {
+    "ceiling": 85.2845,
+    "charts": 1,
+    "family": "perturbed_probe",
+    "known_foldovers": 11,
+    "known_overlaps": 131,
+    "recorded_stretch": 77.5314,
+    "seams": 12
+  },
+  "perturbed_N4_a0p08_s3": {
+    "ceiling": 22.5006,
+    "charts": 1,
+    "family": "perturbed_probe",
+    "known_foldovers": 2,
+    "known_overlaps": 18,
+    "recorded_stretch": 20.4551,
+    "seams": 13
+  },
+  "perturbed_N4_a0p16_s4": {
+    "ceiling": 3.2732,
+    "charts": 2,
+    "family": "perturbed_probe",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 2.9756,
+    "seams": 43
+  },
+  "posed_fatfill": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "posed",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.1596,
+    "seams": 36
+  },
+  "posed_rot23": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "posed",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.1659,
+    "seams": 36
+  },
+  "posed_rot30": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "posed",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.1497,
+    "seams": 60
+  },
+  "posed_rot45": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "posed",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.1355,
+    "seams": 44
+  },
+  "posed_slab": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "posed",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.1416,
+    "seams": 44
+  },
+  "posed_sphereish": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "posed",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.0639,
+    "seams": 28
+  },
+  "prim_annulus": {
+    "ceiling": 1.1,
+    "charts": 1,
+    "family": "primitive",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.0,
+    "seams": 1
+  },
+  "prim_chamfer_box": {
+    "ceiling": 1.1,
+    "charts": 1,
+    "family": "primitive",
+    "known_foldovers": 0,
+    "known_overlaps": 173,
+    "recorded_stretch": 1.0,
+    "seams": 7
+  },
+  "prim_compound_asset": {
+    "ceiling": 2.9243,
+    "charts": 9,
+    "family": "primitive",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 2.6585,
+    "seams": 96
+  },
+  "prim_conical_cap": {
+    "ceiling": 1.1,
+    "charts": 1,
+    "family": "primitive",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.0,
+    "seams": 2
+  },
+  "prim_cube": {
+    "ceiling": 1.1,
+    "charts": 4,
+    "family": "primitive",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.0,
+    "seams": 10
+  },
+  "prim_cylinder": {
+    "ceiling": 1.1,
+    "charts": 3,
+    "family": "primitive",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.0,
+    "seams": 49
+  },
+  "prim_hollow_tube": {
+    "ceiling": 1.1,
+    "charts": 4,
+    "family": "primitive",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.0,
+    "seams": 100
+  },
+  "prim_lathe": {
+    "ceiling": 1.1,
+    "charts": 6,
+    "family": "primitive",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.0,
+    "seams": 104
+  },
+  "prim_sphere": {
+    "ceiling": 7.0568,
+    "charts": 1,
+    "family": "primitive",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 6.4153,
+    "seams": 12
+  },
+  "prim_torus": {
+    "ceiling": 2.9243,
+    "charts": 1,
+    "family": "primitive",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 2.6585,
+    "seams": 36
+  },
+  "rounded_N1": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "rounded",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.3139,
+    "seams": 20
+  },
+  "rounded_N10": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "rounded",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.1702,
+    "seams": 92
+  },
+  "rounded_N16": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "rounded",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.2032,
+    "seams": 140
+  },
+  "rounded_N2": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "rounded",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.0727,
+    "seams": 28
+  },
+  "rounded_N3": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "rounded",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.1659,
+    "seams": 36
+  },
+  "rounded_N32": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "rounded",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.2683,
+    "seams": 268
+  },
+  "rounded_N4": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "rounded",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.1355,
+    "seams": 44
+  },
+  "rounded_N5": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "rounded",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.1503,
+    "seams": 52
+  },
+  "rounded_N6": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "rounded",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.1497,
+    "seams": 60
+  },
+  "rounded_N8": {
+    "ceiling": 1.5,
+    "charts": 6,
+    "family": "rounded",
+    "known_foldovers": 0,
+    "known_overlaps": 0,
+    "recorded_stretch": 1.1596,
+    "seams": 76
+  }
+}

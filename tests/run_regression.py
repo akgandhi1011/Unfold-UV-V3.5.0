@@ -135,7 +135,7 @@ def main():
     if not worker.is_file():
         ap.error(f"Worker not found: {worker}")
     version = subprocess.run([str(worker), "--version"], capture_output=True, text=True, timeout=15)
-    if version.returncode or not re.fullmatch(r"RotateUV_AutoSeam 3\.8\.0\s*", version.stdout):
+    if version.returncode or not re.fullmatch(r"RotateUV_AutoSeam 3\.8\.5-consolidated\s*", version.stdout):
         raise AssertionError(f"Bad worker version: {version.stdout!r} / {version.stderr!r}")
 
     with tempfile.TemporaryDirectory(prefix="ruv regression ") as td:
@@ -169,7 +169,7 @@ def main():
             print(f"PRIVATE ASSET: {obj.name}: {r}")
             if r["non_disk"]:
                 raise AssertionError(f"Private asset has {r['non_disk']} non-disk charts")
-    print("PASS: all V3.8 worker protocol, quality and input-safety regression checks")
+    print("PASS: all Stage 3 worker protocol, quality and input-safety regression checks")
     return 0
 
 
